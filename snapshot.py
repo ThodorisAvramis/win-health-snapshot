@@ -30,7 +30,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 # Shared palette (slate midnight + sky / indigo / emerald / amber / rose)
 PALETTE = {
@@ -130,16 +130,16 @@ def unicode_bar(percent: float, width: int = 18) -> str:
     return "█" * filled + "░" * (width - filled)
 
 
-def sparkline(values: list[float], max_items: int = 32) -> str:
-    """Render a compact Unicode sparkline for percentage values (0-100)."""
-    if not values:
-        return ""
-    sample = values[-max_items:]
-    chars: list[str] = []
-    for val in sample:
-        idx = int(round((max(0.0, min(100.0, val)) / 100.0) * (len(SPARK_BLOCKS) - 1)))
-        chars.append(SPARK_BLOCKS[idx])
-    return "".join(chars)
+def fmt_link_speed(speed_mbps: int) -> str:
+    """Format NIC link speed, hiding Windows UINT32_MAX/1e6 virtual placeholder."""
+    if speed_mbps <= 0 or speed_mbps >= 4294:
+        return "—"
+    return f"{speed_mbps} Mb"
+
+
+def fmt_refresh_label(seconds: float) -> str:
+    """Format refresh interval cleanly without trailing .0 or banker's rounding."""
+    return f"{seconds:.1f}".rstrip("0").rstrip(".") + "s"
 
 
 def md_escape(text: str) -> str:
@@ -235,9 +235,9 @@ def collect_snapshot(top_n: int = 5, interval: float = 0.4) -> dict[str, Any]:
     primed_procs: list[psutil.Process] = []
     total_processes = 0
     for proc in psutil.process_iter(["pid", "name"]):
-        total_processes += 1
         if proc.pid == 0:  # Skip Windows System Idle Process
             continue
+        total_processes += 1
         try:
             proc.cpu_percent(interval=None)
             primed_procs.append(proc)
@@ -357,7 +357,9 @@ def collect_snapshot(top_n: int = 5, interval: float = 0.4) -> dict[str, Any]:
                     "ipv4": ipv4_addrs[0],
                 }
             )
-        interfaces.sort(key=lambda i: (-i["speed_mbps"], i["name"].lower()))
+        interfaces.sort(
+            key=lambda i: (-(0 if i["speed_mbps"] >= 4294 else i["speed_mbps"]), i["name"].lower())
+        )
     except OSError:
         interfaces = []
 
@@ -699,10 +701,10 @@ def render_terminal(snap: dict[str, Any], console: Console | None = None) -> Non
         io_line.append(f"Write {fmt_bytes(dio['write_bytes'])}", style=PALETTE["muted"])
         disk_group.append(io_line)
 
-    # Balance panel height with Network & Power when rendered side-by-side.
+    # Balance panel heights in both directions when rendered side-by-side.
     net_est_lines = (2 if net["io"] else 1) + (1 + min(4, len(net["interfaces"])) if net["interfaces"] else 0) + 2
     disk_est_lines = 1 + max(1, len(disks)) + (2 if dio else 0)
-    if console.size.width >= 112 and disk_est_lines < net_est_lines:
+    if console.size.width >= 124 and disk_est_lines < net_est_lines:
         disk_group.extend(Text("") for _ in range(net_est_lines - disk_est_lines))
 
     storage_panel = Panel(
@@ -738,8 +740,7 @@ def render_terminal(snap: dict[str, Any], console: Console | None = None) -> Non
         iface_table.add_column("IPv4", justify="right", style=PALETTE["muted"])
         iface_table.add_column("Link", justify="right", style=PALETTE["dim"])
         for iface in net["interfaces"][:4]:
-            speed = f"{iface['speed_mbps']} Mb" if iface["speed_mbps"] > 0 else "—"
-            iface_table.add_row(truncate(iface["name"], 20), iface["ipv4"], speed)
+            iface_table.add_row(truncate(iface["name"], 20), iface["ipv4"], fmt_link_speed(iface["speed_mbps"]))
         net_group.append(Text(""))
         net_group.append(iface_table)
 
@@ -754,6 +755,9 @@ def render_terminal(snap: dict[str, Any], console: Console | None = None) -> Non
         bat_line.append("\nPower  AC / Desktop (no battery)", style=PALETTE["dim"])
     net_group.append(bat_line)
 
+    if console.size.width >= 124 and net_est_lines < disk_est_lines:
+        net_group.extend(Text("") for _ in range(disk_est_lines - net_est_lines))
+
     network_panel = Panel(
         Group(*net_group),
         title=f"[bold {PALETTE['accent']}]NETWORK & POWER[/]",
@@ -763,7 +767,7 @@ def render_terminal(snap: dict[str, Any], console: Console | None = None) -> Non
         padding=(0, 1),
     )
 
-    _pair_row(storage_panel, network_panel, wide_threshold=112)
+    _pair_row(storage_panel, network_panel, wide_threshold=124)
 
     # --- Row 3: Top Processes ---
     def _build_proc_table(rows: list[dict[str, Any]], mode: str) -> Table:
@@ -834,7 +838,10 @@ def render_terminal(snap: dict[str, Any], console: Console | None = None) -> Non
         note = Text()
         note.append("✓ ", style=f"bold {PALETTE['healthy']}")
         note.append("All monitored thresholds within healthy range.", style=PALETTE["muted"])
-        note.append("    Flags: ", style=PALETTE["dim"])
+        if console.size.width >= 96:
+            note.append("    Flags: ", style=PALETTE["dim"])
+        else:
+            note.append("\n  Flags: ", style=PALETTE["dim"])
         note.append("--json  --md -o report.md  --gui", style=PALETTE["text_soft"])
         console.print(note)
 
@@ -945,7 +952,8 @@ def render_markdown(snap: dict[str, Any]) -> str:
             "| --- | --- | --- |",
         ]
         for iface in net["interfaces"]:
-            speed = f"{iface['speed_mbps']} Mbps" if iface["speed_mbps"] > 0 else "—"
+            raw_spd = iface["speed_mbps"]
+            speed = f"{raw_spd} Mbps" if 0 < raw_spd < 4294 else "—"
             lines.append(f"| {md_escape(iface['name'])} | `{md_escape(iface['ipv4'])}` | {speed} |")
 
     lines += [
@@ -1026,6 +1034,9 @@ def launch_gui(top_n: int = 5, interval: float = 0.4, refresh_sec: float = 2.0) 
     except ImportError as exc:
         print(f"Error: tkinter is not available in this Python installation ({exc}).", file=sys.stderr)
         return 1
+
+    clamped_refresh = max(1.0, min(60.0, float(refresh_sec)))
+    refresh_label = fmt_refresh_label(clamped_refresh)
 
     _enable_windows_dpi_and_dark_titlebar()
 
@@ -1172,9 +1183,10 @@ def launch_gui(top_n: int = 5, interval: float = 0.4, refresh_sec: float = 2.0) 
             else:
                 self.mono_font = "TkFixedFont"
 
-            self.top_n = top_n
-            self.interval = interval
-            self.refresh_ms = max(1000, int(round(refresh_sec * 1000)))
+            self.top_n = max(1, min(50, int(top_n)))
+            self.interval = max(0.0, min(5.0, float(interval)))
+            self.refresh_sec = clamped_refresh
+            self.refresh_ms = int(round(self.refresh_sec * 1000))
             self.auto_refresh = True
             self.snapshot: dict[str, Any] | None = None
             self.cpu_history: list[float] = []
@@ -1183,6 +1195,7 @@ def launch_gui(top_n: int = 5, interval: float = 0.4, refresh_sec: float = 2.0) 
             self._busy = False
             self._closing = False
             self._refresh_job: str | None = None
+            self._poll_job: str | None = None
             self._toast_text = ""
             self._toast_job: str | None = None
             self._queue: queue.Queue[dict[str, Any] | Exception] = queue.Queue()
@@ -1205,7 +1218,7 @@ def launch_gui(top_n: int = 5, interval: float = 0.4, refresh_sec: float = 2.0) 
             # Start initial collection + queue poll
             self.redraw()
             self.request_snapshot()
-            self.root.after(100, self._poll_queue)
+            self._poll_job = self.root.after(100, self._poll_queue)
 
         def _build_header(self) -> None:
             bar = tk.Frame(self.root, bg=PALETTE["bg"], height=64)
@@ -1264,7 +1277,7 @@ def launch_gui(top_n: int = 5, interval: float = 0.4, refresh_sec: float = 2.0) 
 
             self.btn_auto = PillButton(
                 right,
-                f"● Live {refresh_sec:.0f}s",
+                f"● Live {refresh_label}",
                 self._toggle_auto,
                 bg_fill=PALETTE["healthy_bg"],
                 hover_fill="#065f46",
@@ -1318,7 +1331,7 @@ def launch_gui(top_n: int = 5, interval: float = 0.4, refresh_sec: float = 2.0) 
             self.auto_refresh = not self.auto_refresh
             if self.auto_refresh:
                 self.btn_auto.configure_style(
-                    text=f"● Live {refresh_sec:.0f}s",
+                    text=f"● Live {refresh_label}",
                     bg_fill=PALETTE["healthy_bg"],
                     hover_fill="#065f46",
                     fg=PALETTE["healthy"],
@@ -1373,7 +1386,7 @@ def launch_gui(top_n: int = 5, interval: float = 0.4, refresh_sec: float = 2.0) 
                 self._schedule_next()
             except queue.Empty:
                 pass
-            self.root.after(100, self._poll_queue)
+            self._poll_job = self.root.after(100, self._poll_queue)
 
         def _apply_snapshot(self, snap: dict[str, Any]) -> None:
             now_mono = time.monotonic()
@@ -1409,8 +1422,11 @@ def launch_gui(top_n: int = 5, interval: float = 0.4, refresh_sec: float = 2.0) 
                 filetypes=[("Markdown files", "*.md"), ("All files", "*.*")],
             )
             if path:
-                _write_output(render_markdown(self.snapshot), Path(path))
-                self._show_toast(f"Saved Markdown → {Path(path).name}")
+                try:
+                    _write_output(render_markdown(self.snapshot), Path(path))
+                    self._show_toast(f"Saved Markdown → {Path(path).name}")
+                except OSError as exc:
+                    self._show_toast(f"Save failed: {exc.strerror or exc}")
 
         def _export_json(self) -> None:
             if not self.snapshot:
@@ -1423,8 +1439,11 @@ def launch_gui(top_n: int = 5, interval: float = 0.4, refresh_sec: float = 2.0) 
                 filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
             )
             if path:
-                _write_output(render_json(self.snapshot), Path(path))
-                self._show_toast(f"Saved JSON → {Path(path).name}")
+                try:
+                    _write_output(render_json(self.snapshot), Path(path))
+                    self._show_toast(f"Saved JSON → {Path(path).name}")
+                except OSError as exc:
+                    self._show_toast(f"Save failed: {exc.strerror or exc}")
 
         def _copy_summary(self) -> None:
             if not self.snapshot:
@@ -1445,10 +1464,9 @@ def launch_gui(top_n: int = 5, interval: float = 0.4, refresh_sec: float = 2.0) 
 
         def _on_close(self) -> None:
             self._closing = True
-            if self._refresh_job:
-                self.root.after_cancel(self._refresh_job)
-            if self._toast_job:
-                self.root.after_cancel(self._toast_job)
+            for job in (self._refresh_job, self._toast_job, self._poll_job):
+                if job:
+                    self.root.after_cancel(job)
             self.root.destroy()
 
         # --- Canvas Drawing Primitives ---
@@ -1660,7 +1678,7 @@ def launch_gui(top_n: int = 5, interval: float = 0.4, refresh_sec: float = 2.0) 
 
             # --- Card 3: Storage ---
             ix, iy, iw, ih = self._draw_card(pad, y2, col_w, row2_h, "STORAGE DRIVES", PALETTE["healthy"])
-            max_drives = max(1, int((ih - 24) / 34))
+            max_drives = max(1, int((ih - (40 if dio else 18)) / 34))
             dy = iy + 6
             for d in disks[:max_drives]:
                 dst = metric_status(d["percent"], elevated=85.0, warning=92.0)
@@ -1712,10 +1730,17 @@ def launch_gui(top_n: int = 5, interval: float = 0.4, refresh_sec: float = 2.0) 
 
             ifaces = net["interfaces"][: max(1, int((ih - 84) / 20))]
             for iface in ifaces:
-                speed = f"{iface['speed_mbps']} Mb/s" if iface["speed_mbps"] > 0 else "—"
-                c.create_text(ix + 2, ny, text=truncate(iface["name"], 26), anchor="nw", fill=PALETTE["text_soft"], font=(self.ui_font, 8))
-                c.create_text(ix + iw - 74, ny, text=iface["ipv4"], anchor="ne", fill=PALETTE["muted"], font=(self.mono_font, 8))
-                c.create_text(ix + iw, ny, text=speed, anchor="ne", fill=PALETTE["dim"], font=(self.ui_font, 8))
+                speed = fmt_link_speed(iface["speed_mbps"])
+                if speed != "—":
+                    speed = f"{speed}/s"
+                spd_id = c.create_text(ix + iw, ny, text=speed, anchor="ne", fill=PALETTE["dim"], font=(self.ui_font, 8))
+                spd_bbox = c.bbox(spd_id)
+                ip_right = (spd_bbox[0] - 14) if spd_bbox else (ix + iw - 76)
+                ip_id = c.create_text(ip_right, ny, text=iface["ipv4"], anchor="ne", fill=PALETTE["muted"], font=(self.mono_font, 8))
+                ip_bbox = c.bbox(ip_id)
+                max_name_px = max(60.0, (ip_bbox[0] - 12 - (ix + 2)) if ip_bbox else (iw * 0.45))
+                name_chars = max(10, int(max_name_px / 6.2))
+                c.create_text(ix + 2, ny, text=truncate(iface["name"], name_chars), anchor="nw", fill=PALETTE["text_soft"], font=(self.ui_font, 8))
                 ny += 19
             if not ifaces:
                 c.create_text(ix + 2, ny, text="No active IPv4 interfaces", anchor="nw", fill=PALETTE["dim"], font=(self.ui_font, 8))
@@ -1737,26 +1762,36 @@ def launch_gui(top_n: int = 5, interval: float = 0.4, refresh_sec: float = 2.0) 
             c.create_line(ix + pane_w + sub_gap / 2, iy + 2, ix + pane_w + sub_gap / 2, iy + ih - 4, fill=PALETTE["border"])
 
             def _draw_proc_pane(px: float, heading: str, rows: list[dict[str, Any]], mode: str) -> None:
+                val_col_x = px + pane_w - 78
                 c.create_text(px, iy + 2, text=heading, anchor="nw", fill=PALETTE["accent"] if mode == "cpu" else PALETTE["indigo"], font=(self.ui_font, 8, "bold"))
-                c.create_text(px + pane_w - 68, iy + 2, text="CPU %" if mode == "cpu" else "RAM", anchor="ne", fill=PALETTE["dim"], font=(self.ui_font, 7, "bold"))
+                c.create_text(val_col_x, iy + 2, text="CPU %" if mode == "cpu" else "RAM", anchor="ne", fill=PALETTE["dim"], font=(self.ui_font, 7, "bold"))
                 c.create_text(px + pane_w, iy + 2, text="RAM" if mode == "cpu" else "RAM %", anchor="ne", fill=PALETTE["dim"], font=(self.ui_font, 7, "bold"))
 
                 ry = iy + 22
-                row_h = max(21.0, min(26.0, (ih - 24) / max(1, len(rows) or 1)))
+                if not rows:
+                    c.create_text(px + 2, ry + 8, text="No accessible processes", anchor="nw", fill=PALETTE["dim"], font=(self.ui_font, 8))
+                    return
+
+                row_h = max(21.0, min(26.0, (ih - 24) / max(1, len(rows))))
+                name_x = px + 54
                 for idx, p in enumerate(rows):
-                    if ry + row_h > iy + ih + 6:
+                    if ry + row_h - 4 > iy + ih:
                         break
+                    cy_text = ry + row_h / 2 - 3
                     if idx % 2 == 0:
                         _round_rect(c, px - 6, ry - 2, px + pane_w + 6, ry + row_h - 4, 6, fill=PALETTE["card_alt"], outline="")
-                    c.create_text(px + 2, ry + row_h / 2 - 4, text=f"{p['pid']}", anchor="w", fill=PALETTE["dim"], font=(self.mono_font, 8))
-                    c.create_text(px + 54, ry + row_h / 2 - 4, text=truncate(p["name"], 26), anchor="w", fill=PALETTE["text"] if idx == 0 else PALETTE["text_soft"], font=(self.ui_font, 8, "bold" if idx == 0 else "normal"))
+                    c.create_text(px + 2, cy_text, text=f"{p['pid']}", anchor="w", fill=PALETTE["dim"], font=(self.mono_font, 8))
                     if mode == "cpu":
                         vcol = status_color(metric_status(p["cpu_percent"], elevated=40.0, warning=75.0))
-                        c.create_text(px + pane_w - 68, ry + row_h / 2 - 4, text=f"{p['cpu_percent']:5.1f}%", anchor="e", fill=vcol, font=(self.mono_font, 8, "bold"))
-                        c.create_text(px + pane_w, ry + row_h / 2 - 4, text=fmt_bytes(p["memory_rss_bytes"]), anchor="e", fill=PALETTE["muted"], font=(self.mono_font, 8))
+                        left_val_id = c.create_text(val_col_x, cy_text, text=f"{p['cpu_percent']:5.1f}%", anchor="e", fill=vcol, font=(self.mono_font, 8, "bold"))
+                        c.create_text(px + pane_w, cy_text, text=fmt_bytes(p["memory_rss_bytes"]), anchor="e", fill=PALETTE["muted"], font=(self.mono_font, 8))
                     else:
-                        c.create_text(px + pane_w - 68, ry + row_h / 2 - 4, text=fmt_bytes(p["memory_rss_bytes"]), anchor="e", fill=PALETTE["indigo"] if idx == 0 else PALETTE["text_soft"], font=(self.mono_font, 8, "bold"))
-                        c.create_text(px + pane_w, ry + row_h / 2 - 4, text=f"{p['memory_percent']:5.1f}%", anchor="e", fill=PALETTE["muted"], font=(self.mono_font, 8))
+                        left_val_id = c.create_text(val_col_x, cy_text, text=fmt_bytes(p["memory_rss_bytes"]), anchor="e", fill=PALETTE["indigo"] if idx == 0 else PALETTE["text_soft"], font=(self.mono_font, 8, "bold"))
+                        c.create_text(px + pane_w, cy_text, text=f"{p['memory_percent']:5.1f}%", anchor="e", fill=PALETTE["muted"], font=(self.mono_font, 8))
+                    lv_bbox = c.bbox(left_val_id)
+                    avail_name_px = max(48.0, (lv_bbox[0] - 12 - name_x) if lv_bbox else (val_col_x - 62 - name_x))
+                    max_chars = max(8, int(avail_name_px / 6.5))
+                    c.create_text(name_x, cy_text, text=truncate(p["name"], max_chars), anchor="w", fill=PALETTE["text"] if idx == 0 else PALETTE["text_soft"], font=(self.ui_font, 8, "bold" if idx == 0 else "normal"))
                     ry += row_h
 
             _draw_proc_pane(ix, "BY CPU USAGE", procs["top_cpu"], "cpu")
@@ -1789,9 +1824,24 @@ def launch_gui(top_n: int = 5, interval: float = 0.4, refresh_sec: float = 2.0) 
 # CLI entrypoint
 # ---------------------------------------------------------------------------
 
+def _launched_from_explorer() -> bool:
+    """Return True when a frozen Windows .exe owns its own standalone console window."""
+    if not getattr(sys, "frozen", False) or platform.system() != "Windows":
+        return False
+    if not sys.stdin or not sys.stdin.isatty():
+        return False
+    try:
+        arr = (ctypes.c_uint32 * 2)()
+        count = ctypes.windll.kernel32.GetConsoleProcessList(arr, 2)
+        return count == 1
+    except Exception:
+        return False
+
+
 def build_parser() -> argparse.ArgumentParser:
+    prog_name = Path(sys.executable).name if getattr(sys, "frozen", False) else "snapshot.py"
     parser = argparse.ArgumentParser(
-        prog="snapshot.py",
+        prog=prog_name,
         description="Lightweight Windows system health snapshot (Rich TUI, Tkinter GUI, JSON, Markdown).",
     )
     mode = parser.add_mutually_exclusive_group()
@@ -1800,8 +1850,8 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--gui", action="store_true", help="Launch the modern dark-mode desktop GUI")
     parser.add_argument("-o", "--output", type=Path, help="Write --json or --md output to a file path")
     parser.add_argument("--top", type=int, default=5, help="Top processes per category (default: 5, range 1-50)")
-    parser.add_argument("--interval", type=float, default=0.4, help="CPU sampling interval in seconds (default: 0.4)")
-    parser.add_argument("--refresh", type=float, default=2.0, help="GUI auto-refresh interval in seconds (default: 2.0)")
+    parser.add_argument("--interval", type=float, default=0.4, help="CPU sampling window in seconds (default: 0.4, range 0.0-5.0)")
+    parser.add_argument("--refresh", type=float, default=2.0, help="GUI auto-refresh interval in seconds (default: 2.0, range 1.0-60.0)")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
 
@@ -1828,7 +1878,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         payload = render_json(snap)
         if args.output:
-            _write_output(payload, args.output)
+            try:
+                _write_output(payload, args.output)
+            except OSError as exc:
+                print(f"Error: could not write JSON snapshot to {args.output}: {exc}", file=sys.stderr)
+                return 1
             print(f"Wrote JSON snapshot to {args.output}")
         else:
             sys.stdout.write(payload)
@@ -1837,13 +1891,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.md:
         payload = render_markdown(snap)
         if args.output:
-            _write_output(payload, args.output)
+            try:
+                _write_output(payload, args.output)
+            except OSError as exc:
+                print(f"Error: could not write Markdown report to {args.output}: {exc}", file=sys.stderr)
+                return 1
             print(f"Wrote Markdown report to {args.output}")
         else:
             sys.stdout.write(payload)
         return 0
 
     render_terminal(snap)
+    if _launched_from_explorer():
+        try:
+            input("\nPress Enter to close...")
+        except EOFError:
+            pass
     return 0
 
 
