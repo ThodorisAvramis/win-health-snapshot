@@ -4,11 +4,9 @@ Lightweight, single-file Windows system health snapshot tool powered by [`psutil
 
 ## Preview
 
-> **Terminal screenshot placeholder** — capture a screenshot of `python snapshot.py` and save it as `assets/terminal-snapshot.png`, then uncomment the line below.
->
-> <!-- ![win-health-snapshot terminal UI](assets/terminal-snapshot.png) -->
+![win-health-snapshot terminal dashboard](assets/terminal-snapshot.svg)
 
-<!-- Optional GUI preview: ![win-health-snapshot desktop GUI](assets/gui-snapshot.png) -->
+<sub>Sample output with anonymized demo data. Run `python snapshot.py --gui` for the dark-mode desktop dashboard.</sub>
 
 ## Features
 
@@ -83,8 +81,10 @@ Includes live auto-refresh, CPU history sparkline, radial gauges, quick `Export 
 
 ```text
 win-health-snapshot/
-├── snapshot.py        # Single-file collector, Rich TUI, Tkinter GUI, JSON/MD exporters
-├── requirements.txt   # psutil and rich
-├── .gitignore         # Standard Python ignores
+├── snapshot.py                  # Single-file collector, Rich TUI, Tkinter GUI, JSON/MD exporters
+├── requirements.txt             # psutil and rich
+├── assets/
+│   └── terminal-snapshot.svg    # README terminal preview
+├── .gitignore                   # Standard Python ignores
 └── README.md
 ```
