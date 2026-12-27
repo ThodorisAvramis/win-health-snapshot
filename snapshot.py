@@ -30,7 +30,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 
 # Shared palette (slate midnight + sky / indigo / emerald / amber / rose)
 PALETTE = {
