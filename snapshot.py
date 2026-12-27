@@ -30,7 +30,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 
 # Shared palette (slate midnight + sky / indigo / emerald / amber / rose)
 PALETTE = {
@@ -1831,9 +1831,26 @@ def _launched_from_explorer() -> bool:
     if not sys.stdin or not sys.stdin.isatty():
         return False
     try:
-        arr = (ctypes.c_uint32 * 2)()
-        count = ctypes.windll.kernel32.GetConsoleProcessList(arr, 2)
-        return count == 1
+        buf_len = 8
+        arr = (ctypes.c_uint32 * buf_len)()
+        count = ctypes.windll.kernel32.GetConsoleProcessList(arr, buf_len)
+        if count <= 0 or count > buf_len:
+            return False
+        if count == 1:
+            return True
+
+        # In PyInstaller --onefile, the bootloader parent and Python child share
+        # the console and point to the same executable path. If a shell (cmd /
+        # powershell / pwsh) is attached, its exe path won't match.
+        my_exe = os.path.normcase(os.path.realpath(sys.executable))
+        for pid in arr[:count]:
+            try:
+                proc_exe = os.path.normcase(os.path.realpath(psutil.Process(int(pid)).exe()))
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                return False
+            if proc_exe != my_exe:
+                return False
+        return True
     except Exception:
         return False
 
@@ -1909,35 +1926,6 @@ def main(argv: list[str] | None = None) -> int:
             pass
     return 0
 
-def _launched_from_explorer() -> bool:
-    """Return True when a frozen Windows .exe owns its own standalone console window."""
-    if not getattr(sys, "frozen", False) or platform.system() != "Windows":
-        return False
-    if not sys.stdin or not sys.stdin.isatty():
-        return False
-    try:
-        buf_len = 8
-        arr = (ctypes.c_uint32 * buf_len)()
-        count = ctypes.windll.kernel32.GetConsoleProcessList(arr, buf_len)
-        if count <= 0 or count > buf_len:
-            return False
-        if count == 1:
-            return True
-
-        # In PyInstaller --onefile, the bootloader parent and Python child share
-        # the console and point to the same executable path. If a shell (cmd /
-        # powershell / pwsh) is attached, its exe path won't match.
-        my_exe = os.path.normcase(os.path.realpath(sys.executable))
-        for pid in arr[:count]:
-            try:
-                proc_exe = os.path.normcase(os.path.realpath(psutil.Process(int(pid)).exe()))
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
-                return False
-            if proc_exe != my_exe:
-                return False
-        return True
-    except Exception:
-        return False
 
 if __name__ == "__main__":
     raise SystemExit(main())
